@@ -52,6 +52,21 @@ final class FluxFigValidator {
 
   private static final Set<String> BOOLEAN_PARAM_KEYS = Set.of("simulatemissingmechanisms");
 
+  private static final List<String> REQUIRED_SWERVE_PARAMETER_KEYS =
+      List.of(
+          "swerveCanBus",
+          "pigeonId",
+          "trackWidthMeters",
+          "wheelBaseMeters",
+          "wheelRadiusMeters",
+          "driveGearRatio",
+          "turnGearRatio",
+          "maxLinearSpeedMps",
+          "maxAngularSpeedRadPerSec",
+          "driveStatorLimitAmps",
+          "driveSupplyLimitAmps",
+          "driveSlipCurrentAmps");
+
   private static final Set<String> VALID_SWERVE_CORNERS = Set.of("FL", "FR", "BL", "BR");
 
   private static final double MAX_SAFE_RANGE_TABLE_SHOOTER_RPS = 45.0;
@@ -300,6 +315,9 @@ final class FluxFigValidator {
 
     validatePigeonVsMechanismsCollisions(fig, allKnownProfiles, allMechanismRows, errors);
 
+    validateRequiredSwerveParameters(
+        fig, parameterHeaders, parameterTable, relationalTables, allKnownProfiles, errors);
+
     if (relationalTables.containsKey("swerve_modules")) {
       validateSwerveModulesTable(
           fig, allKnownProfiles, allMechanismRows, fig.getTable("swerve_modules"), errors);
@@ -482,6 +500,82 @@ final class FluxFigValidator {
                     + spec.followerMotorId()
                     + " collides with pigeonId="
                     + pigeonId);
+          }
+        }
+      }
+    }
+  }
+
+  private static void validateRequiredSwerveParameters(
+      FluxFig fig,
+      Map<String, List<String>> parameterHeaders,
+      Map<String, Map<String, String>> parameterTable,
+      Map<String, List<Map<String, String>>> relationalTables,
+      Set<String> allKnownProfiles,
+      List<String> errors) {
+    Set<String> reportedMissing = new LinkedHashSet<>();
+
+    if (relationalTables.containsKey("swerve_modules")) {
+      Set<String> swerveRobots = new LinkedHashSet<>();
+      for (Map<String, String> row : fig.getTable("swerve_modules")) {
+        String robot =
+            FluxFigCsvCodec.normalizeProfileHeader(
+                FluxFigCsvCodec.findCellByColumnNameOrDefault(row, "robot", ""));
+        if (!robot.isEmpty()) {
+          swerveRobots.add(robot);
+        }
+      }
+      Set<String> swerveProfiles = new LinkedHashSet<>(swerveRobots);
+      for (String prof : allKnownProfiles) {
+        if (prof.contains(":")) {
+          String base = prof.substring(0, prof.indexOf(':'));
+          if (swerveRobots.stream().anyMatch(r -> r.equalsIgnoreCase(base))) {
+            swerveProfiles.add(prof);
+          }
+        }
+      }
+      for (String prof : swerveProfiles) {
+        for (String key : REQUIRED_SWERVE_PARAMETER_KEYS) {
+          Optional<String> resolved = fig.resolveEffectiveParameter(prof, key);
+          if (resolved.isEmpty() || resolved.get().isBlank()) {
+            String dedup = prof.toLowerCase(Locale.ROOT) + "|" + key.toLowerCase(Locale.ROOT);
+            if (reportedMissing.add(dedup)) {
+              errors.add(
+                  "parameters.csv ["
+                      + prof
+                      + "."
+                      + key
+                      + "]: missing required swerve parameter (blank in profile and DEFAULT)");
+            }
+          }
+        }
+      }
+    }
+
+    Set<String> parameterProfiles = new LinkedHashSet<>();
+    for (List<String> headers : parameterHeaders.values()) {
+      for (String header : headers) {
+        if (!isParameterMetadataColumn(header) && !"DEFAULT".equalsIgnoreCase(header)) {
+          parameterProfiles.add(header);
+        }
+      }
+    }
+    for (String key : REQUIRED_SWERVE_PARAMETER_KEYS) {
+      String canonical = fig.resolveCanonicalParameterKey(key);
+      if (!parameterTable.containsKey(canonical)) {
+        continue;
+      }
+      for (String prof : parameterProfiles) {
+        Optional<String> resolved = fig.resolveEffectiveParameter(prof, key);
+        if (resolved.isEmpty() || resolved.get().isBlank()) {
+          String dedup = prof.toLowerCase(Locale.ROOT) + "|" + key.toLowerCase(Locale.ROOT);
+          if (reportedMissing.add(dedup)) {
+            errors.add(
+                "parameters.csv ["
+                    + prof
+                    + "."
+                    + key
+                    + "]: missing required swerve parameter (blank in profile and DEFAULT)");
           }
         }
       }

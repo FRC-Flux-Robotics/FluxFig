@@ -123,6 +123,7 @@ public final class FluxFigTest {
       testHardwareSafetyValidatorBypassesClosed();
       testMultiConfigPresetsActiveProfileChannelAndTargetedCellTuning();
       testWpiLogControlFinishAndExtendedStructTypes();
+      testRequiredSwerveParametersRejectBlankEffectiveValues();
       System.out.println("FluxFigTest: ALL TESTS PASSED");
     } finally {
       cleanupTempPaths();
@@ -1677,5 +1678,130 @@ public final class FluxFigTest {
             && Math.abs(parsed.getDoubleSeries("/Drive/ChassisSpeeds.omega").get(0).value() - 1.25)
                 < 1e-6,
         "Expected struct:ChassisSpeeds vx/vy/omega series");
+  }
+
+  private static void testRequiredSwerveParametersRejectBlankEffectiveValues() throws Exception {
+    String baseParams =
+        """
+        key,DEFAULT,FUEL,CHASSIS_3
+        controllerProfile,ROBORIO_CANIVORE_2026,ROBORIO_CANIVORE_2026,ROBORIO_CANIVORE_2026
+        loopPeriodMs,20,20,20
+        swerveCanBus,Drivetrain,Drivetrain,Drivetrain
+        mechCanBus,Mech,Mech,rio
+        auxCanBus,rio,rio,rio
+        maxLinearSpeedMps,4.5,,
+        maxAngularSpeedRadPerSec,4.71,,
+        driveStatorLimitAmps,60.0,,
+        driveSupplyLimitAmps,40.0,,
+        driveSlipCurrentAmps,60.0,,
+        pigeonId,25,20,24
+        trackWidthMeters,0.56515,0.56515,0.6812788
+        wheelBaseMeters,0.56515,0.56515,0.4780788
+        wheelRadiusMeters,0.0508,0.0508,0.0508
+        driveGearRatio,6.394736842105262,6.394736842105262,6.394736842105262
+        turnGearRatio,12.1,12.1,12.1
+        """;
+    String baseSwerve =
+        """
+        robot,corner,driveMotorId,turnMotorId,cancoderId,encoderOffsetRot,invertDrive,invertTurn
+        FUEL,FL,2,1,21,0.10,false,false
+        FUEL,FR,4,3,22,-0.12,true,false
+        FUEL,BL,6,5,23,-0.46,false,false
+        FUEL,BR,8,7,24,-0.03,true,false
+        CHASSIS_3,FL,7,8,23,0.12,false,false
+        CHASSIS_3,FR,1,2,20,-0.29,true,false
+        CHASSIS_3,BL,5,6,22,0.02,false,false
+        CHASSIS_3,BR,3,4,21,0.47,true,false
+        """;
+    String baseMechs =
+        """
+        robot,mechanism,motorId,canBus,statorLimitAmps,supplyLimitAmps,slipCurrentAmps,gravityType,kP,kI,kD,kS,kV,kA,kG,minPosRot,maxPosRot,followerMotorId,invertFollower,motorInverted,gearRatio
+        FUEL,SwerveDriveFL,2,Drivetrain,60.0,40.0,60.0,NONE,0.90,0.0,0.0,0.14,0.79,0.10,0.0,-10000.0,10000.0,-1,false,false,6.3947
+        CHASSIS_3,SwerveDriveFL,7,Drivetrain,60.0,40.0,60.0,NONE,0.90,0.0,0.0,0.14,0.79,0.10,0.0,-10000.0,10000.0,-1,false,false,6.3947
+        """;
+
+    FluxFig valid =
+        FluxFig.fromCsvMap(
+            Map.of(
+                "parameters.csv",
+                baseParams,
+                "swerve_modules.csv",
+                baseSwerve,
+                "mechanisms.csv",
+                baseMechs),
+            "CHASSIS_3");
+    check(
+        valid.validateStrict().isEmpty(),
+        "Baseline config with DEFAULT-inherited drive limits must pass validateStrict(): "
+            + valid.validateStrict());
+
+    String[] requiredKeys = {
+      "swerveCanBus",
+      "pigeonId",
+      "trackWidthMeters",
+      "wheelBaseMeters",
+      "wheelRadiusMeters",
+      "driveGearRatio",
+      "turnGearRatio",
+      "maxLinearSpeedMps",
+      "maxAngularSpeedRadPerSec",
+      "driveStatorLimitAmps",
+      "driveSupplyLimitAmps",
+      "driveSlipCurrentAmps"
+    };
+    for (String key : requiredKeys) {
+      String blanked = baseParams.replaceFirst("(?m)^" + key + ",.*$", key + ",,,");
+      FluxFig fig =
+          FluxFig.fromCsvMap(
+              Map.of(
+                  "parameters.csv",
+                  blanked,
+                  "swerve_modules.csv",
+                  baseSwerve,
+                  "mechanisms.csv",
+                  baseMechs),
+              "CHASSIS_3");
+      List<String> errs = fig.validateStrict();
+      check(
+          errs.stream().anyMatch(e -> e.contains(key) && e.contains("CHASSIS_3")),
+          "Blanking required key " + key + " across DEFAULT and CHASSIS_3 must fail validateStrict()");
+
+      // Blanking only the robot cell while DEFAULT stays populated must remain valid.
+      String inherited =
+          baseParams.replaceFirst("(?m)^(" + key + ",[^,]+,[^,]*),[^,]*$", "$1,");
+      FluxFig inheritedFig =
+          FluxFig.fromCsvMap(
+              Map.of(
+                  "parameters.csv",
+                  inherited,
+                  "swerve_modules.csv",
+                  baseSwerve,
+                  "mechanisms.csv",
+                  baseMechs),
+              "CHASSIS_3");
+      check(
+          inheritedFig.validateStrict().isEmpty(),
+          "Blanking only CHASSIS_3 cell for "
+              + key
+              + " while DEFAULT has a value must inherit cleanly: "
+              + inheritedFig.validateStrict());
+    }
+
+    // Deleting a required row completely while swerve_modules.csv is present must also fail.
+    String removedRow = baseParams.replaceFirst("(?m)^swerveCanBus,.*\\n", "");
+    FluxFig removedFig =
+        FluxFig.fromCsvMap(
+            Map.of(
+                "parameters.csv",
+                removedRow,
+                "swerve_modules.csv",
+                baseSwerve,
+                "mechanisms.csv",
+                baseMechs),
+            "CHASSIS_3");
+    check(
+        removedFig.validateStrict().stream()
+            .anyMatch(e -> e.contains("swerveCanBus") && e.contains("CHASSIS_3")),
+        "Removing swerveCanBus row while swerve_modules.csv exists must fail validateStrict()");
   }
 }
