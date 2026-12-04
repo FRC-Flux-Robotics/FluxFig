@@ -124,6 +124,7 @@ public final class FluxFigTest {
       testMultiConfigPresetsActiveProfileChannelAndTargetedCellTuning();
       testWpiLogControlFinishAndExtendedStructTypes();
       testRequiredSwerveParametersRejectBlankEffectiveValues();
+      testRangeTableBlankCellsMissingSwerveDriveFlAndInvalidFieldProfile();
       System.out.println("FluxFigTest: ALL TESTS PASSED");
     } finally {
       cleanupTempPaths();
@@ -1803,5 +1804,138 @@ public final class FluxFigTest {
         removedFig.validateStrict().stream()
             .anyMatch(e -> e.contains("swerveCanBus") && e.contains("CHASSIS_3")),
         "Removing swerveCanBus row while swerve_modules.csv exists must fail validateStrict()");
+  }
+
+  private static void testRangeTableBlankCellsMissingSwerveDriveFlAndInvalidFieldProfile() {
+    String baseParams =
+        """
+        key,DEFAULT,FUEL,CHASSIS_3
+        controllerProfile,ROBORIO_CANIVORE_2026,ROBORIO_CANIVORE_2026,ROBORIO_CANIVORE_2026
+        loopPeriodMs,20,20,20
+        swerveCanBus,Drivetrain,Drivetrain,Drivetrain
+        mechCanBus,Mech,Mech,rio
+        auxCanBus,rio,rio,rio
+        maxLinearSpeedMps,4.5,,
+        maxAngularSpeedRadPerSec,4.71,,
+        driveStatorLimitAmps,60.0,,
+        driveSupplyLimitAmps,40.0,,
+        driveSlipCurrentAmps,60.0,,
+        pigeonId,25,20,24
+        trackWidthMeters,0.56515,0.56515,0.6812788
+        wheelBaseMeters,0.56515,0.56515,0.4780788
+        wheelRadiusMeters,0.0508,0.0508,0.0508
+        driveGearRatio,6.394736842105262,6.394736842105262,6.394736842105262
+        turnGearRatio,12.1,12.1,12.1
+        fieldProfile,FULL_FIELD,FULL_FIELD,FULL_FIELD
+        """;
+    String baseSwerve =
+        """
+        robot,corner,driveMotorId,turnMotorId,cancoderId,encoderOffsetRot,invertDrive,invertTurn
+        FUEL,FL,2,1,21,0.10,false,false
+        FUEL,FR,4,3,22,-0.12,true,false
+        FUEL,BL,6,5,23,-0.46,false,false
+        FUEL,BR,8,7,24,-0.03,true,false
+        CHASSIS_3,FL,7,8,23,0.12,false,false
+        CHASSIS_3,FR,1,2,20,-0.29,true,false
+        CHASSIS_3,BL,5,6,22,0.02,false,false
+        CHASSIS_3,BR,3,4,21,0.47,true,false
+        """;
+    String baseMechs =
+        """
+        robot,mechanism,motorId,canBus,statorLimitAmps,supplyLimitAmps,slipCurrentAmps,gravityType,kP,kI,kD,kS,kV,kA,kG,minPosRot,maxPosRot,followerMotorId,invertFollower,motorInverted,gearRatio
+        FUEL,SwerveDriveFL,2,Drivetrain,60.0,40.0,60.0,NONE,0.90,0.0,0.0,0.14,0.79,0.10,0.0,-10000.0,10000.0,-1,false,false,6.3947
+        CHASSIS_3,SwerveDriveFL,7,Drivetrain,60.0,40.0,60.0,NONE,0.90,0.0,0.0,0.14,0.79,0.10,0.0,-10000.0,10000.0,-1,false,false,6.3947
+        """;
+    String baseRange =
+        """
+        distanceMeters,shooterRps,hoodRotations,timeOfFlightSec
+        1.22,33.33,0.00,0.22
+        2.84,36.67,3.90,0.40
+        """;
+
+    // Blank shooterRps, hoodRotations, and timeOfFlightSec cells must each fail validateStrict().
+    String[][] blankRangeCases = {
+      {"shooterRps", "distanceMeters,shooterRps,hoodRotations,timeOfFlightSec\n1.22,,0.00,0.22\n"},
+      {"hoodRotations", "distanceMeters,shooterRps,hoodRotations,timeOfFlightSec\n1.22,33.33,,0.22\n"},
+      {"timeOfFlightSec", "distanceMeters,shooterRps,hoodRotations,timeOfFlightSec\n1.22,33.33,0.00,\n"}
+    };
+    for (String[] tc : blankRangeCases) {
+      FluxFig fig =
+          FluxFig.fromCsvMap(
+              Map.of(
+                  "parameters.csv",
+                  baseParams,
+                  "swerve_modules.csv",
+                  baseSwerve,
+                  "mechanisms.csv",
+                  baseMechs,
+                  "range_table.csv",
+                  tc[1]),
+              "CHASSIS_3");
+      List<String> errs = fig.validateStrict();
+      check(
+          errs.stream().anyMatch(e -> e.contains("range_table.csv") && e.contains(tc[0])),
+          "Blank range_table.csv cell '" + tc[0] + "' must fail validateStrict(), got " + errs);
+    }
+
+    // Deleting CHASSIS_3,SwerveDriveFL while CHASSIS_3 is in swerve_modules.csv must fail.
+    String noChassis3SwerveFl =
+        baseMechs.replaceFirst("(?m)^CHASSIS_3,SwerveDriveFL,.*\\n", "");
+    FluxFig missingFlFig =
+        FluxFig.fromCsvMap(
+            Map.of(
+                "parameters.csv",
+                baseParams,
+                "swerve_modules.csv",
+                baseSwerve,
+                "mechanisms.csv",
+                noChassis3SwerveFl,
+                "range_table.csv",
+                baseRange),
+            "CHASSIS_3");
+    List<String> missingFlErrs = missingFlFig.validateStrict();
+    check(
+        missingFlErrs.stream()
+            .anyMatch(e -> e.contains("CHASSIS_3") && e.contains("SwerveDriveFL")),
+        "Deleting CHASSIS_3,SwerveDriveFL must fail validateStrict(), got " + missingFlErrs);
+
+    // Invalid fieldProfile typo (e.g. SHOP_30X30) must fail validateStrict(), while blank passes.
+    String badFieldParams =
+        baseParams.replace("fieldProfile,FULL_FIELD,FULL_FIELD,FULL_FIELD", "fieldProfile,FULL_FIELD,FULL_FIELD,SHOP_30X30");
+    FluxFig badFieldFig =
+        FluxFig.fromCsvMap(
+            Map.of(
+                "parameters.csv",
+                badFieldParams,
+                "swerve_modules.csv",
+                baseSwerve,
+                "mechanisms.csv",
+                baseMechs,
+                "range_table.csv",
+                baseRange),
+            "CHASSIS_3");
+    List<String> badFieldErrs = badFieldFig.validateStrict();
+    check(
+        badFieldErrs.stream()
+            .anyMatch(e -> e.contains("fieldProfile") && e.contains("SHOP_30X30")),
+        "Invalid fieldProfile 'SHOP_30X30' must fail validateStrict(), got " + badFieldErrs);
+
+    String blankFieldParams =
+        baseParams.replace("fieldProfile,FULL_FIELD,FULL_FIELD,FULL_FIELD", "fieldProfile,,,");
+    FluxFig blankFieldFig =
+        FluxFig.fromCsvMap(
+            Map.of(
+                "parameters.csv",
+                blankFieldParams,
+                "swerve_modules.csv",
+                baseSwerve,
+                "mechanisms.csv",
+                baseMechs,
+                "range_table.csv",
+                baseRange),
+            "CHASSIS_3");
+    check(
+        blankFieldFig.validateStrict().isEmpty(),
+        "Blank optional fieldProfile must pass validateStrict(): " + blankFieldFig.validateStrict());
   }
 }

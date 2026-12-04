@@ -69,6 +69,9 @@ final class FluxFigValidator {
 
   private static final Set<String> VALID_SWERVE_CORNERS = Set.of("FL", "FR", "BL", "BR");
 
+  private static final Set<String> VALID_FIELD_PROFILES =
+      Set.of("FULL_FIELD", "HALF_FIELD_BLUE", "HALF_FIELD_RED", "SHOP_5X3");
+
   private static final double MAX_SAFE_RANGE_TABLE_SHOOTER_RPS = 45.0;
 
   private FluxFigValidator() {}
@@ -320,7 +323,12 @@ final class FluxFigValidator {
 
     if (relationalTables.containsKey("swerve_modules")) {
       validateSwerveModulesTable(
-          fig, allKnownProfiles, allMechanismRows, fig.getTable("swerve_modules"), errors);
+          fig,
+          rawCsvFiles.containsKey("mechanisms.csv") || !allMechanismRows.isEmpty(),
+          allKnownProfiles,
+          allMechanismRows,
+          fig.getTable("swerve_modules"),
+          errors);
     }
 
     if (relationalTables.containsKey("range_table")) {
@@ -584,6 +592,7 @@ final class FluxFigValidator {
 
   private static void validateSwerveModulesTable(
       FluxFig fig,
+      boolean hasMechanismsTable,
       Set<String> allKnownProfiles,
       List<MechanismSpec> allMechanismRows,
       List<Map<String, String>> rows,
@@ -686,6 +695,12 @@ final class FluxFigValidator {
                   + required
                   + "'");
         }
+      }
+      if (hasMechanismsTable && !fig.hasMechanismSpec(robot, "SwerveDriveFL")) {
+        errors.add(
+            "mechanisms.csv [robot "
+                + robot
+                + "]: missing required swerve drive template 'SwerveDriveFL'");
       }
     }
 
@@ -890,6 +905,11 @@ final class FluxFigValidator {
         } catch (NumberFormatException ignored) {
           // Format error already reported by validateCustomRelationalTableCells.
         }
+      } else if (rpsRaw != null) {
+        errors.add(
+            "range_table.csv [row "
+                + rowNum
+                + ", col 'shooterRps']: missing required shooterRps value");
       }
 
       String hoodRaw = FluxFigCsvCodec.findCellByColumnName(row, "hoodRotations");
@@ -913,9 +933,23 @@ final class FluxFigValidator {
           }
         } catch (NumberFormatException ignored) {
         }
+      } else if (hoodRaw != null) {
+        errors.add(
+            "range_table.csv [row "
+                + rowNum
+                + ", col '"
+                + hoodColName
+                + "']: missing required "
+                + hoodColName
+                + " value");
       }
 
       String tofRaw = FluxFigCsvCodec.findCellByColumnName(row, "timeOfFlightSec");
+      String tofColName = "timeOfFlightSec";
+      if (tofRaw == null) {
+        tofRaw = FluxFigCsvCodec.findCellByColumnName(row, "timeOfFlightSeconds");
+        tofColName = "timeOfFlightSeconds";
+      }
       if (tofRaw != null && !tofRaw.trim().isEmpty()) {
         try {
           double tof = Double.parseDouble(tofRaw.trim());
@@ -923,12 +957,23 @@ final class FluxFigValidator {
             errors.add(
                 "range_table.csv [row "
                     + rowNum
-                    + ", col 'timeOfFlightSec']: must be finite and > 0.0 (got "
+                    + ", col '"
+                    + tofColName
+                    + "']: must be finite and > 0.0 (got "
                     + tofRaw.trim()
                     + ")");
           }
         } catch (NumberFormatException ignored) {
         }
+      } else if (tofRaw != null) {
+        errors.add(
+            "range_table.csv [row "
+                + rowNum
+                + ", col '"
+                + tofColName
+                + "']: missing required "
+                + tofColName
+                + " value");
       }
     }
   }
@@ -1261,6 +1306,18 @@ final class FluxFigValidator {
         }
       } catch (NumberFormatException e) {
         errors.add(sourceLabel + " [" + prof + "." + key + "] invalid pigeonId integer: " + val);
+      }
+    } else if ("fieldprofile".equals(keyNorm)) {
+      if (!val.isEmpty() && !VALID_FIELD_PROFILES.contains(val)) {
+        errors.add(
+            sourceLabel
+                + " ["
+                + prof
+                + "."
+                + key
+                + "] invalid fieldProfile '"
+                + val
+                + "' (expected FULL_FIELD, HALF_FIELD_BLUE, HALF_FIELD_RED, or SHOP_5X3)");
       }
     } else if (expectBoolean) {
       if (!"true".equalsIgnoreCase(val) && !"false".equalsIgnoreCase(val)) {

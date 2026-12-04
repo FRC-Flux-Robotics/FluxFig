@@ -2011,6 +2011,19 @@ public final class FluxFig {
   }
 
   /**
+   * Returns true if {@code mechanism} is defined for {@code robotOrProfile} (following {@code
+   * <Profile>:<Overlay> -> <Profile> -> DEFAULT} inheritance).
+   */
+  public synchronized boolean hasMechanismSpec(String robotOrProfile, String mechanism) {
+    for (String candidateProfile : buildProfileHierarchy(robotOrProfile)) {
+      if (mechanismSpecs.containsKey(candidateProfile + ":" + mechanism)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
    * Resolves a {@link MechanismSpec} for {@code robotOrProfile} with {@code <Profile>:<Overlay> ->
    * <Profile> -> DEFAULT} fallback inheritance and automatic CAN bus resolution across profile
    * overlays (e.g., {@code COMP_2027:roborio_fallback}).
