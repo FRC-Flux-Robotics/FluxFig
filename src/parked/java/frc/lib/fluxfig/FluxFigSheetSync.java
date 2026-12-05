@@ -1,6 +1,5 @@
 package frc.lib.fluxfig;
 
-import frc.lib.fluxfig.FluxFig.SheetTabFetcher;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
@@ -24,10 +23,23 @@ import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 /**
- * Package-private Google Sheets HTTP CSV export fetcher, spreadsheet URL parser, and atomic
- * {@link FluxFig#validateStrict()}-gated directory puller for {@link FluxFig}.
+ * Parked Google Sheets HTTP CSV export fetcher, spreadsheet URL parser, and atomic {@link
+ * FluxFig#validateStrict()}-gated directory puller.
+ *
+ * <p>Parked under {@code src/parked/java} per PT-10 so live HTTP sheet syncing does not ship inside
+ * {@code dist/fluxfig.jar}. Active workflows use Git-tracked {@code deploy/configs/*.csv} files.
  */
 final class FluxFigSheetSync {
+
+  static final String SHEET_PROPERTIES_FILE = "fluxfig-sheet.properties";
+
+  static final List<String> DEFAULT_SHEET_TABS =
+      List.of("parameters", "mechanisms", "cameras", "batteries");
+
+  @FunctionalInterface
+  interface SheetTabFetcher {
+    String fetchCsvTab(String sheetIdOrUrl, String tabName) throws IOException;
+  }
 
   private static final Pattern GOOGLE_SHEET_URL_PATTERN =
       Pattern.compile("/spreadsheets/d/([a-zA-Z0-9_-]+)");
@@ -36,12 +48,11 @@ final class FluxFigSheetSync {
       HttpClient.newBuilder()
           .followRedirects(HttpClient.Redirect.NORMAL)
           .connectTimeout(Duration.ofSeconds(3))
-          .executor(
-              r -> {
-                Thread t = new Thread(r, "fluxfig-http");
-                t.setDaemon(true);
-                t.start();
-              })
+          .executor(r -> {
+            Thread t = new Thread(r, "fluxfig-http");
+            t.setDaemon(true);
+            t.start();
+          })
           .build();
 
   private FluxFigSheetSync() {}
@@ -141,12 +152,12 @@ final class FluxFigSheetSync {
         }
       }
     }
-    return FluxFig.DEFAULT_SHEET_TABS;
+    return DEFAULT_SHEET_TABS;
   }
 
   static FluxFig pullFromGoogleSheet(Path configDir) throws IOException {
     Properties props = new Properties();
-    Path propsFile = configDir.resolve(FluxFig.SHEET_PROPERTIES_FILE);
+    Path propsFile = configDir.resolve(SHEET_PROPERTIES_FILE);
     if (Files.isRegularFile(propsFile)) {
       try (InputStream in = Files.newInputStream(propsFile)) {
         props.load(in);
@@ -169,10 +180,7 @@ final class FluxFigSheetSync {
   }
 
   static FluxFig pullFromGoogleSheet(
-      Path configDir,
-      String sheetIdOrUrl,
-      List<String> tabNames,
-      SheetTabFetcher tabFetcher)
+      Path configDir, String sheetIdOrUrl, List<String> tabNames, SheetTabFetcher tabFetcher)
       throws IOException {
     List<String> effectiveTabs =
         (tabNames == null || tabNames.isEmpty())
@@ -186,12 +194,7 @@ final class FluxFigSheetSync {
         for (Path existing :
             stream
                 .filter(Files::isRegularFile)
-                .filter(
-                    p ->
-                        p.getFileName()
-                            .toString()
-                            .toLowerCase(Locale.ROOT)
-                            .endsWith(".csv"))
+                .filter(p -> p.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".csv"))
                 .sorted(Comparator.comparing(p -> p.getFileName().toString()))
                 .toList()) {
           candidateFiles.put(

@@ -9,10 +9,12 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * Package-private reflective Java {@code record} binder, {@link RowKey} preset lookup resolver, and
@@ -216,6 +218,17 @@ final class FluxFigRecordBinder {
       String xColumn,
       double xValue,
       Class<T> recordClass) {
+    if (!Double.isFinite(xValue)) {
+      throw new IllegalArgumentException(
+          "Cannot interpolate table '"
+              + tableName
+              + "' for profile '"
+              + profile
+              + "' with non-finite "
+              + xColumn
+              + " value: "
+              + xValue);
+    }
     List<T> rows = new ArrayList<>(boundRows);
     if (rows.isEmpty()) {
       throw new IllegalArgumentException(
@@ -332,10 +345,10 @@ final class FluxFigRecordBinder {
 
   @SuppressWarnings({"unchecked", "rawtypes"})
   private static Object convertCell(String raw, Class<?> targetType) {
-    String trimmed = raw.trim();
     if (targetType == String.class) {
-      return trimmed;
+      return raw;
     }
+    String trimmed = raw.trim();
     if (targetType == int.class || targetType == Integer.class) {
       return trimmed.isEmpty() ? 0 : Integer.parseInt(trimmed);
     }
@@ -437,8 +450,7 @@ final class FluxFigRecordBinder {
     for (String candidateProfile : FluxFig.buildProfileHierarchy(profile)) {
       for (Map<String, String> row : rawRows) {
         if (profileCol != null) {
-          String rowProf =
-              FluxFigCsvCodec.normalizeProfileHeader(row.getOrDefault(profileCol, ""));
+          String rowProf = FluxFigCsvCodec.normalizeProfileHeader(row.getOrDefault(profileCol, ""));
           if (!rowProf.isEmpty()
               && !"*".equals(rowProf)
               && !rowProf.equalsIgnoreCase(candidateProfile)) {
@@ -456,6 +468,13 @@ final class FluxFigRecordBinder {
     return Optional.empty();
   }
 
+  /**
+   * Resolves all rows of {@code tableName} with {@code tableCellOverrides} applied strictly per
+   * profile so a profile-specific override (e.g., {@code FUEL}) never leaks onto {@code DEFAULT}
+   * rows inherited by other profiles ({@code CORAL}, {@code CHASSIS_3}). When an override targets a
+   * profile that does not yet have its own row for {@code rowKey}, a profile-specific row is cloned
+   * from the nearest inherited base row rather than mutating {@code DEFAULT}.
+   */
   static List<Map<String, String>> resolveTableWithCellOverrides(
       Map<String, List<Map<String, String>>> relationalTables,
       Map<TableCellOverrideKey, String> tableCellOverrides,
@@ -472,6 +491,7 @@ final class FluxFigRecordBinder {
       return baseRows;
     }
 
+    Set<String> exactExistingProfileKeys = new LinkedHashSet<>();
     List<Map<String, String>> updated = new ArrayList<>(baseRows.size());
     for (Map<String, String> row : baseRows) {
       String rowProf =
@@ -479,23 +499,31 @@ final class FluxFigRecordBinder {
               ? FluxFigCsvCodec.normalizeProfileHeader(row.getOrDefault(profileCol, ""))
               : "DEFAULT";
       String rowKey = row.getOrDefault(keyCol, "");
+      String normRowKey = FluxFigCsvCodec.normalizeIdentifier(rowKey);
+      if (profileCol != null) {
+        exactExistingProfileKeys.add(rowProf.toLowerCase(Locale.ROOT) + "|" + normRowKey);
+      }
       Map<String, String> mutable = null;
       for (Map.Entry<TableCellOverrideKey, String> ov : tableCellOverrides.entrySet()) {
         TableCellOverrideKey tk = ov.getKey();
         if (!tk.tableName().equalsIgnoreCase(normalized)) {
           continue;
         }
-        if (!FluxFigCsvCodec.normalizeIdentifier(tk.rowKey())
-            .equals(FluxFigCsvCodec.normalizeIdentifier(rowKey))) {
+        if (!FluxFigCsvCodec.normalizeIdentifier(tk.rowKey()).equals(normRowKey)) {
           continue;
         }
-        boolean profMatch =
-            profileCol == null
-                || rowProf.isEmpty()
-                || "*".equals(rowProf)
-                || FluxFig.buildProfileHierarchy(tk.profile()).stream()
-                    .anyMatch(p -> p.equalsIgnoreCase(rowProf));
-        if (profMatch) {
+        boolean exactMatch;
+        if (profileCol == null) {
+          exactMatch = true;
+        } else if (rowProf.isEmpty() || "*".equals(rowProf)) {
+          exactMatch =
+              tk.profile().isEmpty()
+                  || "*".equals(tk.profile())
+                  || "DEFAULT".equalsIgnoreCase(tk.profile());
+        } else {
+          exactMatch = rowProf.equalsIgnoreCase(tk.profile());
+        }
+        if (exactMatch) {
           if (mutable == null) {
             mutable = new LinkedHashMap<>(row);
           }
@@ -505,7 +533,62 @@ final class FluxFigRecordBinder {
       }
       updated.add(mutable != null ? Collections.unmodifiableMap(mutable) : row);
     }
+
+    if (profileCol != null) {
+      Map<String, Map<String, String>> synthesizedRows = new LinkedHashMap<>();
+      for (Map.Entry<TableCellOverrideKey, String> ov : tableCellOverrides.entrySet()) {
+        TableCellOverrideKey tk = ov.getKey();
+        if (!tk.tableName().equalsIgnoreCase(normalized)) {
+          continue;
+        }
+        String normRowKey = FluxFigCsvCodec.normalizeIdentifier(tk.rowKey());
+        String exactKey = tk.profile().toLowerCase(Locale.ROOT) + "|" + normRowKey;
+        if (exactExistingProfileKeys.contains(exactKey)) {
+          continue;
+        }
+        Map<String, String> cloned = synthesizedRows.get(exactKey);
+        if (cloned == null) {
+          Map<String, String> inherited =
+              findNearestInheritedRow(baseRows, profileCol, keyCol, tk.profile(), normRowKey);
+          if (inherited == null) {
+            continue;
+          }
+          cloned = new LinkedHashMap<>(inherited);
+          cloned.put(profileCol, tk.profile());
+          synthesizedRows.put(exactKey, cloned);
+        }
+        FluxFigCsvCodec.putCellPreservingHeaderCase(
+            cloned, new ArrayList<>(cloned.keySet()), tk.column(), ov.getValue());
+      }
+      for (Map<String, String> synth : synthesizedRows.values()) {
+        updated.add(Collections.unmodifiableMap(synth));
+      }
+    }
+
     return Collections.unmodifiableList(updated);
+  }
+
+  private static Map<String, String> findNearestInheritedRow(
+      List<Map<String, String>> baseRows,
+      String profileCol,
+      String keyCol,
+      String targetProfile,
+      String normRowKey) {
+    for (String candidateProf : FluxFig.buildProfileHierarchy(targetProfile)) {
+      for (Map<String, String> row : baseRows) {
+        String rowProf = FluxFigCsvCodec.normalizeProfileHeader(row.getOrDefault(profileCol, ""));
+        String rk = FluxFigCsvCodec.normalizeIdentifier(row.getOrDefault(keyCol, ""));
+        if (!rk.equals(normRowKey)) {
+          continue;
+        }
+        if (rowProf.equalsIgnoreCase(candidateProf)
+            || ("DEFAULT".equalsIgnoreCase(candidateProf)
+                && (rowProf.isEmpty() || "*".equals(rowProf)))) {
+          return row;
+        }
+      }
+    }
+    return null;
   }
 
   static List<Map<String, String>> resolveTableForProfile(
@@ -579,7 +662,8 @@ final class FluxFigRecordBinder {
     }
     String cleanTable = FluxFigCsvCodec.stripCsvExtension(tableName).toLowerCase(Locale.ROOT);
     Map<String, String> mutable = null;
-    List<String> reverseHierarchy = new ArrayList<>(FluxFig.buildProfileHierarchy(requestedProfile));
+    List<String> reverseHierarchy =
+        new ArrayList<>(FluxFig.buildProfileHierarchy(requestedProfile));
     Collections.reverse(reverseHierarchy);
     for (String profLevel : reverseHierarchy) {
       for (Map.Entry<TableCellOverrideKey, String> ov : tableCellOverrides.entrySet()) {

@@ -1,107 +1,80 @@
-# FluxFig — Standalone CSV & Google Sheets Configuration Engine
+# FluxFig — Standalone CSV Configuration Engine & Cross-Repo Contracts
 
-Pure-Java 17 configuration engine (`--release 17`, `zero` WPILib or external dependencies) for **FRC Team 10413 (FLUX Robotics)** and any FRC team using Google Sheets and Git-tracked CSV configuration tables (`parameters.csv`, `mechanisms.csv`, `cameras.csv`, `batteries.csv`, `releases.csv`, or custom season tables like `elevator_presets.csv` or `range_table.csv`).
+Pure-Java 17 configuration engine, cross-repository contract library, binary `.wpilog` codec, and offline system-snapshot evaluator (`--release 17`, zero WPILib or external dependencies) for **FRC Team 10413 (FLUX Robotics)** using Git-tracked CSV configuration tables (`parameters.csv`, `mechanisms.csv`, `swerve_modules.csv`, `cameras.csv`, `apriltags.csv`, `batteries.csv`, `releases.csv`, and custom season tables such as `range_table.csv` or `elevator_presets.csv`).
 
 Because `FluxFig` compiles to Java 17 bytecode with zero external dependencies, a single compiled `dist/fluxfig.jar` (`fluxfig-1.0.0.jar`) runs unchanged on both Java 17 (roboRIO) and Java 25 (SystemCore & laptops) across:
 - **`Flux-SystemCore-2027`** (WPILib 2027 / JDK 25)
 - **`Flux-RoboRIO-2027` & `New_Robot`** (`BackTo2026` roboRIO fallback / JDK 17)
-- **`FluxTray.jar`** (Driver Station SFTP / mode-switcher / version harvester / Java 17+ bytecode, runs on JDK 17 & JDK 25)
-- **`FluxProcessor`** (Post-match telemetry & battery analyzer / Java 17+ bytecode, runs on JDK 17 & JDK 25)
+- **`FluxTray.jar`** (Driver Station SSH / mode-switcher / version harvester / Java 17+ bytecode)
+- **`FluxProcessor`** (Post-match telemetry & battery analyzer / Java 17+ bytecode)
 
 ---
 
 ## Key Capabilities
 1. **Production Mode (`Mode.PRODUCTION`) vs. Tuning Mode (`Mode.TUNING`) & End-of-Session Version Harvesting:**
-   - **Production Mode (Default & Auto-Locked on FMS via `lockProductionOnFms(true)`):** Tables and parameters are locked to validated CSV constants (`0 ns` NetworkTables overhead; dashboard widgets cannot alter robot behavior).
-   - **Tuning Mode (`enableTuning(TuningBackend)` or `mode=TUNING` in `active-profile.txt`):** Automatically publishes `@FluxFig.Tunable` record columns (e.g., `/FluxFig/Tuning/range_table/MID/shooterRps`, `/FluxFig/Tuning/range_table/MID/hoodRot`) and operational parameters (`/FluxFig/Tuning/parameters/IntakeInSpeed`) to the dashboard while excluding structural hardware constants (`controllerProfile`, `*CanBus`, `*LimitAmps`).
-   - **Live Poll & Temporary RAM Snapshot (`pollTuning()`):** Polls changed dashboard values, updates in-memory parameter and relational table cells on the fly, and writes `/tmp/fluxfig-tuned-snapshot.txt` (RAM disk—wiped on reboot, never mutating `/home/lvuser/deploy/configs/*.csv` behind Git's back).
-   - **End-of-Session Harvest & Version Promotion (`promoteSnapshotToDirectory` / CLI `promote`):** `FluxTray` (or CLI) pulls `/tmp/fluxfig-tuned-snapshot.txt`, applies all tuned diffs to the laptop's Git-tracked `.csv` files (preserving `#` comments and custom columns), validates via `validateStrict()`, and automatically appends the next `vN` release row to `releases.csv` with an auto-generated diff summary.
+   - **Production Mode (Default & Auto-Locked on FMS via `lockProductionOnFms(true)`):** Tables and parameters are locked to validated CSV constants (`0 ns` NetworkTables overhead; dashboard widgets cannot alter robot behavior). Instances created with `FluxFig.loadProduction(...)` remain locked against `mode=TUNING` directives in `active-profile.txt`.
+   - **Tuning Mode (`enableTuning(TuningBackend)` or `mode=TUNING` in `active-profile.txt`):** Publishes `@FluxFig.Tunable` record columns (e.g., `/FluxFig/Tuning/range_table/MID/shooterRps`) and operational parameters to the dashboard while excluding structural hardware/safety keys (`STRUCTURAL_PARAMETER_KEYS`, `STRUCTURAL_MECHANISM_COLUMNS`, `STRUCTURAL_SWERVE_COLUMNS`).
+   - **Live Poll & Atomic Temporary RAM Snapshot (`pollTuning()`):** Validates incoming dashboard values (rejecting non-numeric/non-finite/invalid edits before applying), updates in-memory parameter and relational table cells on the fly, and atomically writes `/tmp/fluxfig-tuned-snapshot.txt` (RAM disk — wiped on reboot, never mutating `/home/lvuser/deploy/configs/*.csv` behind Git's back).
+   - **End-of-Session Harvest & Version Promotion (`promoteSnapshotToDirectory` / CLI `promote`):** `FluxTray` (or CLI) pulls `/tmp/fluxfig-tuned-snapshot.txt`, applies all tuned diffs to the laptop's Git-tracked `.csv` files (preserving `#` comments and custom columns), validates via `validateStrict()`, and appends the next `vN` release row to `releases.csv` with an auto-generated diff summary.
 2. **Unified Preset Lookup & Continuous Distance Interpolation (`getRowByKey`, `interpolateTable`):**
-   - A single relational table (such as `range_table.csv` or `elevator_presets.csv`) powers both **named button presets** (`fig.getRequiredRowByKey("range_table", ShotPreset.MID, ShotRow.class)`) and **continuous distance interpolation** (`fig.interpolateTable("range_table", "distanceMeters", currentDistance, ShotRow.class)`), eliminating split-brain between preset tuning and auto-ranging.
-3. **Direct Google Sheets & Local CSV Loading (`pullFromGoogleSheet`, `loadFromGoogleSheet`, `loadWithSheetSync`, `load`):**
-   - Pulls tabs directly from Google Sheets (`https://docs.google.com/spreadsheets/d/<SheetID>/gviz/tq?tqx=out:csv&sheet=<Tab>`, when shared as *"Anyone with the link can view"*) or from `fluxfig-sheet.properties` (`sheetId=...`, `tabs=...`) using JDK 17's built-in `HttpClient`.
-   - **Atomic Safety Gate Before Overwrite:** Validates downloaded sheet tabs in memory with `validateStrict()` first; if any sheet cell violates a safety rule (`> 60 A` stator/slip, `> 40 A` supply, `can_s1`/`can_s3`, duplicate CAN IDs, invalid `gravityType`), the pull is rejected and local offline CSVs remain untouched.
-   - **Offline Pit Fallback (`loadWithSheetSync`):** Syncs from Google Sheets when internet is available and falls back seamlessly to local `configDir/*.csv` files in the competition pit.
-4. **1-Cell SystemCore $\leftrightarrow$ roboRIO Fallback & Hierarchical Profile Inheritance (`<Profile>:<Overlay> -> <Profile> -> DEFAULT`):**
-   - Switch `COMP_2027` between SystemCore (`SYSTEMCORE_2027`) and a roboRIO 2.0 + CANivore fallback (`ROBORIO_CANIVORE_2026`) by changing a single cell or activating `:roborio_fallback`.
-   - Automatically remaps `MechanismSpec.canBus()` across profile overlays (`can_s0` $\rightarrow$ `swerveCanBus`/`driveCanBus` or `"Drivetrain"`, `can_s2` $\rightarrow$ `mechCanBus` or `"Mech"`, `can_s4` $\rightarrow$ `auxCanBus` or `"rio"`, or symbolic `$swerveCanBus`/`$mechCanBus` references) without duplicating rows in `mechanisms.csv`.
-   - Applies across `getString`/`getDouble`/`getInt`/`getBoolean`, `getMechanismSpec([profile,] mechanism)`, `getCamerasForRobot(profile)` / `getCamerasForActiveProfile()`, and `getTable(tableName, profile, Record.class)` (merging rows by `@RowKey` so profile-specific rows cleanly override `DEFAULT` rows without duplicates).
-5. **Cross-OS Deterministic `ConfigSHA256`, `.wpilog` Snapshot Re-Hydration & Comment-Preserving CSV Write-Back:**
-   - Normalizes `\r\n`, `\n`, and UTF-8 BOM (`\uFEFF`) so Windows Driver Station laptops and Linux/SystemCore compute the exact same 8-character `ConfigSHA256` digest.
-   - Generates a deterministic full snapshot (`getEffectiveSnapshot()`) for `.wpilog` metadata (`/FluxFig/EffectiveSnapshot`) and reconstructs the exact in-memory `FluxFig` instance (including `Mode`, `ActiveProfile`, `RuntimeOverrides`, and `TableCellOverrides`) via `FluxFig.fromEffectiveSnapshot(snapshot)`.
-   - Preserves leading `#` comments, `@Profile` header prefixes, and custom columns (`notes`) across `saveCameraSpecs`, `saveMechanismSpecs`, `saveBatterySpecs`, `persistOverridesToCsv`, and `promoteSnapshotToDirectory`.
+   - A single relational table (`range_table.csv` or `elevator_presets.csv`) powers both **named button presets** and **continuous distance interpolation** (rejecting non-finite `xValue` inputs), eliminating split-brain between preset tuning and auto-ranging.
+3. **Git-Tracked CSV Workflow (Google Sheets Sync Parked):**
+   - Production, practice, and CI workflows load exclusively from Git-tracked `deploy/configs/*.csv` bundles validated with `validateStrict()`.
+   - Legacy Google Sheets HTTP sync (`FluxFigSheetSync`) is parked under `src/parked/java/frc/lib/fluxfig/FluxFigSheetSync.java` and excluded from `dist/fluxfig.jar` (`fluxfig.jar pull` reports parked status and exits non-zero).
+4. **1-Cell SystemCore ↔ roboRIO Fallback & Hierarchical Profile Inheritance (`<Profile>:<Overlay> -> <Profile> -> DEFAULT`):**
+   - Switch profiles between SystemCore (`SYSTEMCORE_2027`) and roboRIO 2.0 + CANivore (`ROBORIO_CANIVORE_2026`) by changing `controllerProfile` or activating `:roborio_fallback`.
+   - Automatically remaps `MechanismSpec.canBus()` across profile overlays (`can_s0` → `swerveCanBus`/`driveCanBus`, `can_s2` → `mechCanBus`, `can_s4` → `auxCanBus`, or symbolic `$swerveCanBus`/`$mechCanBus` references) without duplicating rows in `mechanisms.csv`.
+   - Profile-specific table overrides stay strictly isolated per profile and never leak onto `DEFAULT` rows inherited by sibling robots.
+5. **Cross-OS Deterministic `ConfigSHA256`, `.wpilog` Snapshot Re-Hydration & RFC-4180 CSV Codec:**
+   - Normalizes `\r\n`, `\n`, and UTF-8 BOM (`\uFEFF`) so Windows Driver Station laptops and Linux controllers compute the exact same 8-character `ConfigSHA256` digest.
+   - Supports RFC-4180 multiline quoted fields, preserved whitespace inside quoted cells, overlay profiles containing colons (`FUEL:snappy`) in snapshots, and `#`-comment/header preservation on write-back.
+   - `reload()` validates candidate CSVs via `validateStrict()` and verifies `active-profile.txt`'s `expectedConfigSha256` before swapping live maps.
 6. **Hardware Safety Validator (`validateStrict()`):**
    - Enforces `(0, 60.0] A` stator/slip current limits and `(0, 40.0] A` supply limits across `mechanisms.csv`, `parameters.csv`, and live overrides.
+   - Enforces strict operational parameter bounds: `maxLinearSpeedMps` in `[0.25, 6.0]`, `maxAngularSpeedRadPerSec` in `[0.5, 12.0]`, `shopLengthMeters`/`shopWidthMeters`/`fieldLengthMeters`/`fieldWidthMeters > 1.0`, `loopPeriodMs` exact integer in `[1, 100]`, and `auxCanBus = rio` on roboRIO profiles (`can_s4` or `rio` on SystemCore).
+   - Rejects unknown behavioral preset keys not present in base `parameters.csv`.
    - Blocks odd-numbered SystemCore SPI-shared CAN FD ports (`can_s1`, `can_s3`) across raw and profile-resolved CAN buses.
-   - Validates `gravityType` (`NONE`, `ELEVATOR_STATIC`, `ARM_COSINE`), CAN IDs in `[0, 62]`, positive `gearRatio`, mechanism soft limits (`minPosRot <= maxPosRot`), row/column numeric & enum parse integrity (`tableName [row N, col '...']`), duplicate `key` rows across Key-Value Matrix files, duplicate `(robot, mechanism)` rows, duplicate `(robot, canBus, motorId)` assignments across both raw and profile-remapped CAN buses, duplicate `(robot, cameraName)` / `(robot, portIndex)` assignments, SystemCore USB camera `portIndex in [0, 3]` bounds, finite 6-DOF camera transforms, and battery $R_{\text{int}}$ thresholds.
+   - Validates `gravityType` (`NONE`, `ELEVATOR_STATIC`, `ARM_COSINE`), CAN IDs in `[0, 62]`, positive `gearRatio`, non-negative finite `moiKgM2`, mechanism soft limits (`minPosRot <= maxPosRot`), `apriltags.csv` layout (unique non-negative integer `id`, finite pose, `zMeters` in `[-0.5, 5.0]`), cross-table CAN ID collisions (`mechanisms.csv`, `swerve_modules.csv`, `pigeonId`), SystemCore USB camera `portIndex in [0, 3]`, finite 6-DOF camera transforms, and battery $R_{\text{int}}$ thresholds.
+7. **Shared Cross-Repo Contracts & JSON Utilities (`FluxContracts`, `FluxJson`):**
+   - `FluxContracts` defines canonical paths/filenames (`/tmp/flux-robot-state`, `run-meta.json`, `tray-run-meta.json`, `manifest.json`, `system-snapshot.txt`, `/tmp/fluxfig-tuned-snapshot.txt`, `deploy-stamp.json`) and fail-closed `RobotStateHeartbeat`, `PackageManifest`, and `RunMeta` records with zero silent defaults.
+   - `FluxJson` provides RFC-8259 string escaping, finite double formatting (`NaN`/`Infinity` → `null`), and flat-object JSON parsing with typed getters.
 
 ---
 
-## Built-In CSV & Google Sheets Tab Schemas
+## Built-In CSV Schemas
 
-| Tab / File | Tab Type | Columns & Units |
+| File | Type | Columns & Units |
 | :--- | :--- | :--- |
-| **`parameters.csv`** | Key-Value Matrix (`Key` in col 0) | `key,DEFAULT,<Profile>,<Profile>:<Overlay>,...` (Canonical fleet keys: `controllerProfile`, `loopPeriodMs`, `swerveCanBus`, `mechCanBus`, `auxCanBus`, `visionBackend`, `coordinateSystem`, `simulateMissingMechanisms`, `maxLinearSpeedMps`, `maxAngularSpeedRadPerSec`, `driveStatorLimitAmps`, `driveSupplyLimitAmps`, `driveSlipCurrentAmps`, `brownoutShedThresholdVolts`) |
-| **`mechanisms.csv`** | Relational Table (`MechanismSpec`) | `robot,mechanism,motorId,canBus,statorLimitAmps,supplyLimitAmps,slipCurrentAmps,gravityType,kP,kI,kD,kS,kV,kA,kG,minPosRot,maxPosRot` *(+ optional `@DefaultValue` columns: `followerMotorId=-1,invertFollower=false,motorInverted=false,gearRatio=1.0`)* |
+| **`parameters.csv`** | Key-Value Matrix (`key` in col 0) | `key,DEFAULT,<Profile>,<Profile>:<Overlay>,...` (Canonical keys: `controllerProfile`, `loopPeriodMs`, `swerveCanBus`, `mechCanBus`, `auxCanBus`, `visionBackend`, `coordinateSystem`, `simulateMissingMechanisms`, `maxLinearSpeedMps`, `maxAngularSpeedRadPerSec`, `driveStatorLimitAmps`, `driveSupplyLimitAmps`, `driveSlipCurrentAmps`, `brownoutShedThresholdVolts`, `shopLengthMeters`, `shopWidthMeters`, optional `fieldLengthMeters`, `fieldWidthMeters`) |
+| **`mechanisms.csv`** | Relational Table (`MechanismSpec`) | `robot,mechanism,motorId,canBus,statorLimitAmps,supplyLimitAmps,slipCurrentAmps,gravityType,kP,kI,kD,kS,kV,kA,kG,minPosRot,maxPosRot` *(+ optional `@DefaultValue` columns: `followerMotorId=-1,invertFollower=false,motorInverted=false,gearRatio=1.0,moiKgM2=0.0`)* |
+| **`swerve_modules.csv`** | Relational Table | `robot,corner,driveMotorId,turnMotorId,cancoderId,encoderOffsetRot,invertDrive,invertTurn` |
 | **`cameras.csv`** | Relational Table (`CameraSpec`) | `robot,cameraName,portIndex,xMeters,yMeters,zMeters,rollDeg,pitchDeg,yawDeg,stdDevScalar` |
+| **`apriltags.csv`** | Relational Table (`AprilTagSpec`) | `id,xMeters,yMeters,zMeters,rollDeg,pitchDeg,yawDeg` |
 | **`batteries.csv`** | Relational Table (`BatterySpec`) | `batteryName,qrCode,purchaseYear,nominalRintMilliOhms,maxAllowedRintMilliOhms` |
 | **`releases.csv`** | Release Ledger (`ReleaseEntry`) | `version,configSha256,timestamp,author,notes` *(excluded from altering active `ConfigSHA256`)* |
 | **Any `<season_table>.csv`** | Schema-Free Relational Table | Arbitrary column headers mapped by name to season Java `record` classes via `bindTable`, `getRowByKey`, and `interpolateTable` |
-| **`fluxfig-sheet.properties`** | Google Sheet Sync Config | `sheetId=<SpreadsheetID_or_URL>` and optional `tabs=parameters,mechanisms,cameras,batteries,releases` |
-| **`active-profile.txt`** | `FluxTray` Hot-Reload Directive | `<profile>\nmode=PRODUCTION\|TUNING\nConfigSHA256=<8-hex>` (checked by `reloadIfChanged()`) |
-
-*(Note: Parameter keys in `parameters.csv`, `getString`/`getDouble`/`getInt`/`getBoolean`, and `setOverride` are matched case- and underscore-insensitively via `normalizeIdentifier(key)`—e.g., `"controllerProfile"`, `"ControllerProfile"`, and `"controller_profile"` resolve to the same entry while preserving the canonical key name in snapshots and CSV write-backs.)*
+| **`active-profile.txt`** | `FluxTray` Config Directive | `<profile>\nmode=PRODUCTION\|TUNING\nConfigSHA256=<8-hex>\nchannel=STABLE\|EXPERIMENTAL\npreset=<name>` |
 
 ---
 
 ## Internal Package Architecture (`frc.lib.fluxfig`)
 
-`FluxFig` keeps [`FluxFig`](src/main/java/frc/lib/fluxfig/FluxFig.java) as the single public API entry point for 100% consumer compatibility while delegating specialized responsibilities to focused package-private collaborators:
+Every source file in `src/main/java/frc/lib/fluxfig/` is strictly `<= 800` lines:
 
 | Class | Visibility | Responsibility |
 | :--- | :--- | :--- |
-| [`FluxFig.java`](src/main/java/frc/lib/fluxfig/FluxFig.java) | `public final` | Public facade, profile hierarchy resolution (`<Profile>:<Overlay> -> <Profile> -> DEFAULT`), parameter & spec getters, Two-Mode (`PRODUCTION` vs. `TUNING`) dashboard polling, and version promotion (`promoteSnapshotToDirectory`) |
-| [`FluxFigCsvCodec.java`](src/main/java/frc/lib/fluxfig/FluxFigCsvCodec.java) | package-private | RFC-4180 CSV parser, deterministic cross-OS `ConfigSHA256`, `.wpilog` snapshot serialization/re-hydration (`parseEffectiveSnapshot`), `active-profile.txt` directive codec, and `#`-comment/header-preserving CSV serializers |
-| [`FluxFigRecordBinder.java`](src/main/java/frc/lib/fluxfig/FluxFigRecordBinder.java) | package-private | Reflective Java `record` binder (`@DefaultValue`, `@RowKey`, `@Tunable`), `@RowKey` preset lookup (`findRowByKey`), and piecewise linear numeric interpolation (`interpolateRows`) |
-| [`FluxFigValidator.java`](src/main/java/frc/lib/fluxfig/FluxFigValidator.java) | package-private | Strict hardware safety validator (`validateStrict()`): `60 A` stator/slip & `40 A` supply caps, SystemCore odd CAN FD bus blocking (`can_s1`, `can_s3`), cross-profile CAN ID collision checks, and schema/numeric integrity |
-| [`FluxFigSheetSync.java`](src/main/java/frc/lib/fluxfig/FluxFigSheetSync.java) | package-private | Google Sheets URL/ID extraction, `fluxfig-sheet.properties` discovery, `HttpClient` CSV export fetching, and atomic `validateStrict()`-gated local CSV sync |
-| [`FluxFigMain.java`](src/main/java/frc/lib/fluxfig/FluxFigMain.java) | `public final` | Standalone CLI entry point (`validate`, `pull`, `promote`, `release`, `sha256`, `get`, `tables`, `snapshot`) |
-| [`FluxWpiLogCodec.java`](src/main/java/frc/lib/fluxfig/FluxWpiLogCodec.java) | `public final` | Zero-WPILib binary `.wpilog` v1.0 reader & writer shared across `Flux-SystemCore-2027`, `Flux-RoboRIO-2027`, and `FluxProcessor` |
-| [`FluxSystemSnapshot.java`](src/main/java/frc/lib/fluxfig/FluxSystemSnapshot.java) | `public final` | Shared 14-metric SystemCore & roboRIO `system-snapshot.txt` capture script, key-value parser, and actionable watch evaluator shared by `FluxTray` and `FluxProcessor` |
-
----
-
-## Java API Usage (Production vs. Floor Tuning & Distance Interpolation)
-```java
-// 1. Define a season table record with @RowKey and @Tunable columns
-public enum ShotPreset { SHORT, MID, LONG }
-
-public record ShotRow(
-    String robot,
-    @FluxFig.RowKey ShotPreset preset,
-    double distanceMeters,
-    @FluxFig.Tunable double shooterRps,
-    @FluxFig.Tunable double hoodRot,
-    @FluxFig.Tunable double feederRps,
-    @FluxFig.DefaultValue("45.0") double indexerRps) {}
-
-// 2. Load from deploy/configs/ (reads active-profile.txt mode=PRODUCTION|TUNING if present)
-Path configDir = Filesystem.getDeployDirectory().toPath().resolve("configs");
-FluxFig fig = FluxFig.load(configDir, "FUEL");
-
-// 3. Look up by button preset OR interpolate by vision distance from the exact same table
-ShotRow midShot = fig.getRequiredRowByKey("range_table", ShotPreset.MID, ShotRow.class);
-ShotRow autoShot = fig.interpolateTable("range_table", "distanceMeters", 2.45, ShotRow.class);
-
-// 4. In Mode.TUNING: poll live dashboard slider changes & write /tmp/fluxfig-tuned-snapshot.txt
-fig.setTmpTunedSnapshotPath(FluxFig.DEFAULT_TMP_TUNED_SNAPSHOT_PATH);
-fig.pollTuning();
-fig.lockProductionOnFms(DriverStation.isFMSAttached()); // Auto-locks to PRODUCTION on FMS
-
-// 5. End of tuning session (in FluxTray / Laptop): harvest snapshot & mint next release (e.g. v4)
-FluxFig.ReleaseEntry v4 = FluxFig.promoteSnapshotToDirectory(
-    harvestedSnapshotText, laptopConfigDir, "drive-team", "Tuned MID/LONG shooting speeds");
-```
+| [`FluxFig.java`](src/main/java/frc/lib/fluxfig/FluxFig.java) | `public final` | Public facade, unified structural key sets, typed spec records (`MechanismSpec`, `CameraSpec`, `BatterySpec`, `AprilTagSpec`, `ReleaseEntry`), and profile hierarchy resolution |
+| [`FluxFigStore.java`](src/main/java/frc/lib/fluxfig/FluxFigStore.java) / [`FluxFigQueries.java`](src/main/java/frc/lib/fluxfig/FluxFigQueries.java) | package-private | Disk load, fail-closed validated reload, built-in spec hydration, typed queries, CSV write-back, release recording, and clock-injected `promoteSnapshotToDirectory` |
+| [`FluxFigTuning.java`](src/main/java/frc/lib/fluxfig/FluxFigTuning.java) | package-private | `Mode.TUNING` topic publishing, structural guards, validated `pollTuning()`, FMS lockout, and atomic RAM-disk snapshot writes |
+| [`FluxFigCsvCodec.java`](src/main/java/frc/lib/fluxfig/FluxFigCsvCodec.java) / [`FluxFigTableSerializer.java`](src/main/java/frc/lib/fluxfig/FluxFigTableSerializer.java) | package-private | RFC-4180 multiline quoted CSV parser, cross-OS `ConfigSHA256`, strict behavioral preset merger, and comment-preserving table serializers |
+| [`FluxFigSnapshotCodec.java`](src/main/java/frc/lib/fluxfig/FluxFigSnapshotCodec.java) | package-private | `.wpilog` effective snapshot serializer/parser (colon-safe overlay profiles), `active-profile.txt` directive codec, and diff summaries |
+| [`FluxFigRecordBinder.java`](src/main/java/frc/lib/fluxfig/FluxFigRecordBinder.java) | package-private | Reflective Java `record` binder, profile-isolated cell override resolution, `@RowKey` lookup, and finite-guarded piecewise linear interpolation |
+| [`FluxFigValidator.java`](src/main/java/frc/lib/fluxfig/FluxFigValidator.java) | package-private | Strict safety validator orchestrator delegating to `FluxFigParameterValidator`, `FluxFigMechanismValidator`, and `FluxFigTableValidator` |
+| [`FluxContracts.java`](src/main/java/frc/lib/fluxfig/FluxContracts.java) | `public final` | Single source of truth for cross-repo filenames, keys, `RobotStateHeartbeat`, `PackageManifest`, and `RunMeta` |
+| [`FluxJson.java`](src/main/java/frc/lib/fluxfig/FluxJson.java) | `public final` | Shared RFC-8259 JSON escaping, finite double formatting, and flat-object tokenizer |
+| [`FluxFigMain.java`](src/main/java/frc/lib/fluxfig/FluxFigMain.java) | `public final` | Standalone CLI entry point (`validate`, `promote`, `release`, `sha256`, `get`, `tables`, `snapshot`; `pull` parked) |
+| [`FluxWpiLogCodec.java`](src/main/java/frc/lib/fluxfig/FluxWpiLogCodec.java) | `public final` | Zero-WPILib binary `.wpilog` v1.0 reader & writer (with explicit `Writer.flush()`) |
+| [`FluxSystemSnapshot.java`](src/main/java/frc/lib/fluxfig/FluxSystemSnapshot.java) | `public final` | Shared 14-metric SystemCore & roboRIO `system-snapshot.txt` capture script, delegating parsing to `FluxSystemSnapshotParser` and evaluation to `FluxSystemSnapshotEvaluator` |
 
 ---
 
@@ -113,45 +86,35 @@ FluxFig.ReleaseEntry v4 = FluxFig.promoteSnapshotToDirectory(
 # Windows:
 scripts\build.bat
 
-# Pull & validate tabs from Google Sheets into a robot's deploy/configs/ folder:
-java -jar dist/fluxfig.jar pull ../Flux-SystemCore-2027/src/main/deploy/configs <SheetID_or_URL> parameters,mechanisms,cameras,batteries,releases
-
 # Validate a robot's deploy/configs/ folder:
-java -jar dist/fluxfig.jar validate ../Flux-SystemCore-2027/src/main/deploy/configs
+java -jar dist/fluxfig.jar validate ../Flux-RoboRIO-2027/src/main/deploy/configs
 
 # Harvest a tuned snapshot (/tmp/fluxfig-tuned-snapshot.txt) into laptop CSVs & mint next vN release:
-java -jar dist/fluxfig.jar promote /tmp/fluxfig-tuned-snapshot.txt ../Flux-SystemCore-2027/src/main/deploy/configs drive-team "Tuned MID shot"
+java -jar dist/fluxfig.jar promote /tmp/fluxfig-tuned-snapshot.txt ../Flux-RoboRIO-2027/src/main/deploy/configs drive-team "Tuned MID shot"
 
 # Record a release tag in releases.csv for the current validated ConfigSHA256:
-java -jar dist/fluxfig.jar release ../Flux-SystemCore-2027/src/main/deploy/configs auto boris "Baseline shop config"
+java -jar dist/fluxfig.jar release ../Flux-RoboRIO-2027/src/main/deploy/configs auto drive-team "Baseline shop config"
 
 # Resolve a parameter with fallback inheritance:
-java -jar dist/fluxfig.jar get ../Flux-SystemCore-2027/src/main/deploy/configs COMP_2027:roborio_fallback swerveCanBus
+java -jar dist/fluxfig.jar get ../Flux-RoboRIO-2027/src/main/deploy/configs COMP_2027:roborio_fallback swerveCanBus
 
 # List discovered relational tables and row counts:
-java -jar dist/fluxfig.jar tables ../Flux-SystemCore-2027/src/main/deploy/configs
+java -jar dist/fluxfig.jar tables ../Flux-RoboRIO-2027/src/main/deploy/configs
 
 # Print full deterministic .wpilog snapshot:
-java -jar dist/fluxfig.jar snapshot ../Flux-SystemCore-2027/src/main/deploy/configs COMP_2027
+java -jar dist/fluxfig.jar snapshot ../Flux-RoboRIO-2027/src/main/deploy/configs COMP_2027
 ```
 
 ---
 
-## `FluxTray` Integration Notes (Mode Switching, Upload/Download & Version Promotion)
+## `FluxTray` Integration Notes (Config Switching, Restart & Version Promotion)
 
-When `FluxTray.jar` updates its `libs/fluxfig-1.0.0.jar` dependency, it integrates with `FluxFig`'s Two-Mode (`PRODUCTION` vs. `TUNING`) and Version Promotion APIs across four workflows:
-
-1. **Sub-50 ms Mode & Profile Switching (`🔒 Production Mode` $\leftrightarrow$ `🎛️ Tuning Mode`):**
-   - `FluxTray` exposes a tray toggle/submenu for **`Mode: PRODUCTION (Locked)`** vs. **`Mode: TUNING (Dashboard Live)`** alongside the active profile selector (`COMP_2027`, `FUEL`, `FUEL:snappy`, etc.).
-   - Guarded by `RobotSafetyLockout` (blocked whenever the robot is `Enabled` or connected to `FMS`), `FluxTray` writes `FluxFig.formatActiveProfileDirective(profile, mode, configSha256)` to remote `deploy/configs/active-profile.txt` via `RobotTransport.writeRemoteText(...)`.
-   - On the next `disabledPeriodic()` loop, the robot calls `fig.reloadIfChanged()`, switching between `Mode.PRODUCTION` and `Mode.TUNING` in `< 50 ms` without restarting the JVM.
-2. **Harvesting Tuned Parameters into a New Release (`📥 Harvest Tuned Values -> Create vN+1`):**
-   - While in `Mode.TUNING`, the robot writes live parameter and `@FluxFig.Tunable` relational table edits (`range_table.csv`, `elevator_presets.csv`, `parameters.csv`) to `/tmp/fluxfig-tuned-snapshot.txt` (RAM disk) via `fig.pollTuning()` / `fig.writeTunedSnapshot(...)`.
-   - When the team clicks **"Harvest Tuned Values -> Create New Version"** in `FluxTray`, `FluxTray` pulls `/tmp/fluxfig-tuned-snapshot.txt` over SFTP (`RobotTransport.readRemoteText("/tmp/fluxfig-tuned-snapshot.txt")`) — requiring zero NetworkTables client dependencies in `FluxTray.jar`.
-   - `FluxTray` calls `FluxFig.promoteSnapshotToDirectory(snapshotText, hubConfigsDir, author, notes)` to update the laptop's `03_FluxFig_Configs/*.csv` files in place (preserving `#` comments and `@Profile` headers), run `validateStrict()`, and append `vN+1` (with the new `ConfigSHA256`, timestamp, author, and auto-generated diff summary) to `releases.csv`.
+1. **Config & Mode Switching (`PRODUCTION` ↔ `TUNING`) Requires Robot Code Restart for Boot-Time Hardware Gains:**
+   - Guarded by `RobotSafetyLockout` and robot-side `/tmp/flux-robot-state` (blocked whenever the robot is `Enabled` or connected to `FMS`), `FluxTray` pushes validated CSVs and writes `FluxFig.formatActiveProfileDirective(profile, mode, configSha256, channel, preset)` to `deploy/configs/active-profile.txt`.
+   - Because TalonFX PID/FF slots, current limits, swerve geometry, and CAN IDs are configured at robot boot, pushing new CSV configs or switching presets requires restarting robot code (`frcKillRobot.sh`) so every subsystem cleanly initializes from the new validated bundle.
+   - `FluxFig.reloadIfChanged()` remains available for explicit in-process reloads when disabled (validating candidate CSVs and checking `expectedConfigSha256` before swapping live maps).
+2. **Harvesting Tuned Parameters into a New Release (`vN+1`):**
+   - While in `Mode.TUNING`, the robot atomically writes live parameter and `@FluxFig.Tunable` relational table edits to `/tmp/fluxfig-tuned-snapshot.txt` via `fig.pollTuning()` / `fig.writeTunedSnapshot(...)`.
+   - `FluxTray` pulls `/tmp/fluxfig-tuned-snapshot.txt` over SSH and calls `FluxFig.promoteSnapshotToDirectory(snapshotText, hubConfigsDir, author, notes)` to update the laptop's CSVs, validate via `validateStrict()`, and append `vN+1` to `releases.csv`.
 3. **Re-Upload & Lock to `PRODUCTION` After Promotion:**
-   - Immediately after `promoteSnapshotToDirectory(...)` succeeds on the laptop, `FluxTray` deletes `/tmp/fluxfig-tuned-snapshot.txt` on the robot and uploads the newly minted `vN+1` CSV bundle to `deploy/configs/` with `active-profile.txt` set to `mode=PRODUCTION`, so the robot immediately runs the locked, versioned `vN+1` release (`vN+1 (<sha256>)` instead of `<oldSha>-MODIFIED`).
-   - Selecting any historical release (`v1..vN`) in `FluxTray` (or clicking **"Discard Tuning & Restore Production"**) deletes `/tmp/fluxfig-tuned-snapshot.txt` and pushes the selected clean CSV bundle with `mode=PRODUCTION`.
-4. **Post-Run Auto-Pull Safety Net (`PracticeAutoPullCoordinator`):**
-   - During post-run log auto-pull ($\ge 3.0\text{ s}$ `Disabled`), `FluxTray` checks if `/tmp/fluxfig-tuned-snapshot.txt` exists on the robot. If present, `FluxTray` archives a copy into the run's log folder (`tuned-snapshot.txt`) alongside `.wpilog` and `system-snapshot.txt`, and prompts the drive crew to either promote the tuned values to `vN+1` or discard them before powering off the robot.
-
+   - After promotion succeeds, `FluxTray` deletes `/tmp/fluxfig-tuned-snapshot.txt` on the robot, pushes the newly minted `vN+1` CSV bundle with `mode=PRODUCTION`, and restarts robot code so the robot boots into the locked, versioned `vN+1` release.

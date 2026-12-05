@@ -35,20 +35,35 @@ if not exist "build\libs" mkdir "build\libs"
 if not exist "dist" mkdir "dist"
 
 echo [1/3] Compiling FluxFig (Java 17 bytecode, zero external dependencies)...
-dir /s /b src\main\java\*.java > build\sources-main.txt
-"%JAVAC_CMD%" --release 17 -encoding UTF-8 -Xlint:all,-serial -Werror -d build\classes\main @build\sources-main.txt
+(for /f "delims=" %%F in ('dir /s /b "src\main\java\*.java"') do (
+    set "LINE=%%F"
+    set "LINE=!LINE:\=/!"
+    echo "!LINE!"
+)) > "build\sources-main.txt"
+"%JAVAC_CMD%" --release 17 -encoding UTF-8 -Xlint:all,-serial -Werror -d "build\classes\main" "@build\sources-main.txt"
 if errorlevel 1 exit /b 1
 
-dir /s /b src\test\java\*.java > build\sources-test.txt
-"%JAVAC_CMD%" --release 17 -encoding UTF-8 -Xlint:all,-serial -Werror -cp build\classes\main -d build\classes\test @build\sources-test.txt
+(for /f "delims=" %%F in ('dir /s /b "src\test\java\*.java"') do (
+    set "LINE=%%F"
+    set "LINE=!LINE:\=/!"
+    echo "!LINE!"
+)) > "build\sources-test.txt"
+"%JAVAC_CMD%" --release 17 -encoding UTF-8 -Xlint:all,-serial -Werror -cp "build\classes\main" -d "build\classes\test" "@build\sources-test.txt"
 if errorlevel 1 exit /b 1
 
-echo [2/3] Running FluxFig unit, safety ^& Google Sheet sync tests...
+echo [2/3] Running FluxFig unit, safety ^& contract tests...
 "%JAVA_CMD%" -ea -cp "build\classes\main;build\classes\test" frc.lib.fluxfig.FluxFigTest
 if errorlevel 1 exit /b 1
 
 echo [3/3] Packaging build\libs\fluxfig-1.0.0.jar ^& dist\fluxfig.jar...
-"%JAR_CMD%" --create --date=1980-01-01T00:00:02Z --file build\libs\fluxfig-1.0.0.jar --main-class frc.lib.fluxfig.FluxFigMain -C build\classes\main .
-copy /y build\libs\fluxfig-1.0.0.jar dist\fluxfig.jar >nul
+(
+    echo Manifest-Version: 1.0
+    echo Main-Class: frc.lib.fluxfig.FluxFigMain
+    echo Implementation-Title: FluxFig
+    echo Implementation-Version: 2027.1.0
+) > "build\MANIFEST.MF"
+"%JAR_CMD%" --create --date=1980-01-01T00:00:02Z --file "build\libs\fluxfig-1.0.0.jar" --manifest "build\MANIFEST.MF" -C "build\classes\main" .
+if errorlevel 1 exit /b 1
+copy /y "build\libs\fluxfig-1.0.0.jar" "dist\fluxfig.jar" >nul
 
 echo Done! Library ^& CLI JAR: %ROOT_DIR%\dist\fluxfig.jar

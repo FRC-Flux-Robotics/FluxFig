@@ -30,19 +30,12 @@ tasks.named('test') {
 
 tasks.register('pullFig', JavaExec) {
     group = 'fluxfig'
-    description = 'Pulls and validates Google Sheet tabs into a target configDir (-PconfigDir=... [-PsheetId=...] [-Ptabs=...]).'
+    description = 'Invokes the parked Google Sheet pull CLI command (exits non-zero; Sheets sync is parked under src/parked/java).'
     classpath = sourceSets.main.runtimeClasspath
     mainClass = 'frc.lib.fluxfig.FluxFigMain'
     doFirst {
         def targetDir = project.findProperty('configDir') ?: "${projectDir}/configs"
-        def cliArgs = ['pull', targetDir.toString()]
-        if (project.hasProperty('sheetId')) {
-            cliArgs.add(project.property('sheetId').toString())
-        }
-        if (project.hasProperty('tabs')) {
-            cliArgs.add(project.property('tabs').toString())
-        }
-        args = cliArgs
+        args = ['pull', targetDir.toString()]
     }
 }
 

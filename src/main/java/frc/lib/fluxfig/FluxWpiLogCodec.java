@@ -308,6 +308,11 @@ public final class FluxWpiLogCodec {
       out.write(payload);
     }
 
+    /** Flushes any buffered WPILOG records to the underlying output stream. */
+    public void flush() throws IOException {
+      out.flush();
+    }
+
     @Override
     public void close() throws IOException {
       out.flush();
@@ -483,9 +488,7 @@ public final class FluxWpiLogCodec {
                   .computeIfAbsent(name + "[" + i + "]", k -> new ArrayList<>())
                   .add(new BooleanSample(ts, v));
             }
-          } else if (("string".equals(type)
-                  || "json".equals(type)
-                  || "structschema".equals(type))
+          } else if (("string".equals(type) || "json".equals(type) || "structschema".equals(type))
               && payloadSize >= 0) {
             byte[] sb = new byte[payloadSize];
             buf.get(sb);
