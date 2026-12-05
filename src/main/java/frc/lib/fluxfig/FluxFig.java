@@ -376,6 +376,15 @@ public final class FluxFig {
     this.store.initialized = true;
   }
 
+  private FluxFig(Path configDir, String activeProfile, boolean ignoreDirective) {
+    this.store = new FluxFigStore(configDir);
+    this.tuning = new FluxFigTuning();
+    if (activeProfile != null && !activeProfile.isBlank()) {
+      this.store.activeProfile = FluxFigCsvCodec.normalizeProfileHeader(activeProfile);
+    }
+    this.store.reload(this, this.tuning, ignoreDirective);
+  }
+
   static FluxFig boundToDirectoryFromCsvMap(
       Path targetConfigDir, Map<String, String> csvFiles, String activeProfile) {
     return new FluxFig(targetConfigDir, csvFiles, activeProfile);
@@ -389,6 +398,10 @@ public final class FluxFig {
     FluxFig fig = new FluxFig(configDir);
     fig.setActiveProfile(activeProfile);
     return fig;
+  }
+
+  public static FluxFig loadBaseProfileIgnoringDirective(Path configDir, String profileName) {
+    return new FluxFig(configDir, profileName, true);
   }
 
   public static FluxFig loadProduction(Path configDir, String activeProfile) {
@@ -597,6 +610,10 @@ public final class FluxFig {
 
   public synchronized void clearOverrides() {
     store.clearOverrides();
+  }
+
+  public synchronized boolean isDirectiveIgnored() {
+    return store.directiveIgnored;
   }
 
   public synchronized boolean isModified() {

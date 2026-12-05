@@ -2639,6 +2639,39 @@ public final class FluxFigTest {
         prodFig.getMode() == Mode.PRODUCTION,
         "FIG-D01: loadProduction() must stay locked against active-profile.txt mode=TUNING");
 
+    // Verify RS-15 strict directive mismatch rejection vs loadBaseProfileIgnoringDirective
+    // recovery.
+    Files.writeString(
+        dir.resolve("parameters.csv"),
+        "key,DEFAULT,FUEL\nmaxLinearSpeedMps,4.5,4.2\ndriveStatorLimitAmps,60.0,60.0\n",
+        StandardCharsets.UTF_8);
+    Files.writeString(
+        dir.resolve(FluxFig.ACTIVE_PROFILE_FILE),
+        FluxFig.formatActiveProfileDirective(
+            "FUEL", Mode.TUNING, "deadbeef", "EXPERIMENTAL", "live-tuning"),
+        StandardCharsets.UTF_8);
+    boolean strictLoadThrew = false;
+    try {
+      FluxFig.load(dir, "FUEL");
+    } catch (IllegalStateException expected) {
+      strictLoadThrew = expected.getMessage().contains("ConfigSHA256 mismatch");
+    }
+    check(strictLoadThrew, "RS-15: FluxFig.load(dir, profile) must fail closed on stale SHA");
+    FluxFig baseFallback = FluxFig.loadBaseProfileIgnoringDirective(dir, "FUEL");
+    check(
+        baseFallback.isDirectiveIgnored(),
+        "RS-15: loadBaseProfileIgnoringDirective must flag isDirectiveIgnored()");
+    check(
+        "FUEL".equals(baseFallback.getActiveProfile()),
+        "RS-15: base fallback must select requested profile FUEL");
+    check(
+        baseFallback.getMode() == Mode.PRODUCTION,
+        "RS-15: base fallback must force Mode.PRODUCTION even if stale directive asked for TUNING");
+    check(
+        Math.abs(baseFallback.getDouble("maxLinearSpeedMps") - 4.2) < 1e-6,
+        "RS-15: base fallback must load profile parameter overrides from CSV");
+    Files.deleteIfExists(dir.resolve(FluxFig.ACTIVE_PROFILE_FILE));
+
     // Verify FluxWpiLogCodec.Writer.flush() + truncation + empty arrays + CONTROL_FINISH +
     // ts>=100e9.
     Path logPath = createTempFile("fluxfig-wpilog-edge-", ".wpilog");

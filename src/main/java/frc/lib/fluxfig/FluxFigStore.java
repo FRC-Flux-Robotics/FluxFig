@@ -58,12 +58,17 @@ final class FluxFigStore {
   String configSha256 = "00000000";
   long lastObservedDiskFingerprint = 0L;
   boolean initialized = false;
+  boolean directiveIgnored = false;
 
   FluxFigStore(Path configDir) {
     this.configDir = configDir;
   }
 
   void reload(FluxFig owner, FluxFigTuning tuning) {
+    reload(owner, tuning, false);
+  }
+
+  void reload(FluxFig owner, FluxFigTuning tuning, boolean ignoreDirective) {
     if (configDir == null) {
       throw new IllegalStateException("Cannot reload from disk on an in-memory FluxFig instance");
     }
@@ -89,11 +94,13 @@ final class FluxFigStore {
       }
 
       ActiveProfileDirective directive = null;
-      Path activeProfilePath = configDir.resolve(FluxFig.ACTIVE_PROFILE_FILE);
-      if (Files.isRegularFile(activeProfilePath)) {
-        directive =
-            FluxFigSnapshotCodec.parseActiveProfileDirective(
-                Files.readString(activeProfilePath, StandardCharsets.UTF_8));
+      if (!ignoreDirective) {
+        Path activeProfilePath = configDir.resolve(FluxFig.ACTIVE_PROFILE_FILE);
+        if (Files.isRegularFile(activeProfilePath)) {
+          directive =
+              FluxFigSnapshotCodec.parseActiveProfileDirective(
+                  Files.readString(activeProfilePath, StandardCharsets.UTF_8));
+        }
       }
 
       String candidateProfile =
@@ -131,7 +138,9 @@ final class FluxFigStore {
 
       loadFromCsvMapInternal(loadedFiles);
 
-      if (directive != null) {
+      if (ignoreDirective) {
+        tuning.setMode(owner, Mode.PRODUCTION);
+      } else if (directive != null) {
         if (!directive.profile().isEmpty()) {
           this.activeProfile = directive.profile();
         }
@@ -142,6 +151,7 @@ final class FluxFigStore {
         }
       }
 
+      this.directiveIgnored = ignoreDirective;
       this.initialized = true;
       this.lastObservedDiskFingerprint = computeDiskFingerprint();
       if (tuning.getMode() == Mode.TUNING && tuning.hasBackend()) {
