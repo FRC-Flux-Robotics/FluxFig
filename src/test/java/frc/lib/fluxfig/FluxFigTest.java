@@ -2262,6 +2262,52 @@ public final class FluxFigTest {
       badSourceThrew = true;
     }
     check(badSourceThrew, "RunMeta.fromJson must reject invalid source tag");
+
+    check(
+        "robot-identity.txt".equals(FluxContracts.ROBOT_IDENTITY_FILENAME),
+        "robot-identity.txt filename");
+    check(
+        List.of("COMP_2027", "PRACTICE_2027", "FUEL", "CORAL", "CHASSIS_3")
+            .equals(FluxContracts.KNOWN_ROBOT_IDS),
+        "KNOWN_ROBOT_IDS canonical list");
+    for (String validId : FluxContracts.KNOWN_ROBOT_IDS) {
+      check(FluxContracts.isKnownRobotId(validId), "Known robot ID accepted: " + validId);
+      check(
+          validId.equals(
+              FluxContracts.normalizeRobotId(
+                  "  " + validId.toLowerCase(java.util.Locale.ROOT) + " ")),
+          "normalizeRobotId trims and uppercases: " + validId);
+    }
+    check(!FluxContracts.isKnownRobotId(null), "null is not a known robot ID");
+    for (String badId :
+        List.of(
+            "",
+            "   ",
+            "BOGUS",
+            "CHASSIS_4",
+            "FEUL",
+            "UNKNOWN",
+            "DEFAULT",
+            "COMP",
+            "PRACTICE",
+            "FUEL:snappy",
+            "../evil")) {
+      check(!FluxContracts.isKnownRobotId(badId), "Unknown robot ID rejected: " + badId);
+      boolean rejected = false;
+      try {
+        FluxContracts.normalizeRobotId(badId);
+      } catch (IllegalArgumentException expected) {
+        rejected = true;
+      }
+      check(rejected, "normalizeRobotId must throw for: " + badId);
+    }
+    boolean nullRejected = false;
+    try {
+      FluxContracts.normalizeRobotId(null);
+    } catch (IllegalArgumentException expected) {
+      nullRejected = true;
+    }
+    check(nullRejected, "normalizeRobotId must throw for null");
   }
 
   private static void testStrictPresetKeysAndParameterBoundsPt15() {

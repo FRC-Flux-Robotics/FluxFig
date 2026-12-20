@@ -1,7 +1,9 @@
 package frc.lib.fluxfig;
 
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Single source of truth for cross-repository file paths, JSON key names, and fail-closed contract
@@ -16,6 +18,13 @@ public final class FluxContracts {
   public static final String SYSTEM_SNAPSHOT_FILENAME = "system-snapshot.txt";
   public static final String TUNED_SNAPSHOT_REMOTE_PATH = "/tmp/fluxfig-tuned-snapshot.txt";
   public static final String DEPLOY_STAMP_FILENAME = "deploy-stamp.json";
+  public static final String ROBOT_IDENTITY_FILENAME = "robot-identity.txt";
+
+  /** Canonical fleet robot identity tokens shared across robot code, FluxTray, and FluxFig. */
+  public static final List<String> KNOWN_ROBOT_IDS =
+      List.of("COMP_2027", "PRACTICE_2027", "FUEL", "CORAL", "CHASSIS_3");
+
+  private static final Set<String> KNOWN_ROBOT_ID_SET = Set.copyOf(KNOWN_ROBOT_IDS);
 
   public static final String CONFIG_SHA_KEY = "configSha";
   public static final String CONFIG_SHA256_KEY = "configSha256";
@@ -25,6 +34,37 @@ public final class FluxContracts {
   public static final String SOURCE_GUESSED = "guessed";
 
   private FluxContracts() {}
+
+  /** Returns {@code true} if {@code raw} trims and uppercases to a canonical fleet robot ID. */
+  public static boolean isKnownRobotId(String raw) {
+    if (raw == null || raw.isBlank()) {
+      return false;
+    }
+    return KNOWN_ROBOT_ID_SET.contains(raw.trim().toUpperCase(Locale.ROOT));
+  }
+
+  /**
+   * Trims, uppercases, and validates {@code raw} against {@link #KNOWN_ROBOT_IDS}, throwing {@link
+   * IllegalArgumentException} on blank, unknown, or misspelled tokens.
+   */
+  public static String normalizeRobotId(String raw) {
+    if (raw == null || raw.isBlank()) {
+      throw new IllegalArgumentException(
+          "Robot ID must not be blank (expected one of "
+              + String.join(", ", KNOWN_ROBOT_IDS)
+              + ")");
+    }
+    String normalized = raw.trim().toUpperCase(Locale.ROOT);
+    if (!KNOWN_ROBOT_ID_SET.contains(normalized)) {
+      throw new IllegalArgumentException(
+          "Unknown robot ID '"
+              + raw.trim()
+              + "' (expected one of "
+              + String.join(", ", KNOWN_ROBOT_IDS)
+              + ")");
+    }
+    return normalized;
+  }
 
   /**
    * Robot-side lockout heartbeat written atomically to {@link #ROBOT_STATE_HEARTBEAT_REMOTE_PATH}.

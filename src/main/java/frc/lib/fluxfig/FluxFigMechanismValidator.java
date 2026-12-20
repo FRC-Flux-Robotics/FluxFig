@@ -69,6 +69,13 @@ final class FluxFigMechanismValidator {
           || !Double.isFinite(spec.kA())
           || !Double.isFinite(spec.kG())) {
         errors.add(id + " has non-finite PID/FF gains (kP..kG must be finite)");
+      } else if (spec.kP() < 0.0
+          || spec.kI() < 0.0
+          || spec.kD() < 0.0
+          || spec.kS() < 0.0
+          || spec.kV() < 0.0
+          || spec.kA() < 0.0) {
+        errors.add(id + " has negative PID/FF gains (kP, kI, kD, kS, kV, kA must be >= 0.0)");
       }
       if (!VALID_GRAVITY_TYPES.contains(FluxFigCsvCodec.normalizeIdentifier(spec.gravityType()))) {
         errors.add(
